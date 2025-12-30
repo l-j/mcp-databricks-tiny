@@ -94,6 +94,7 @@ $env:DATABRICKS_TOKEN="***"
 | Tool                                | Description                              |
 | ----------------------------------- | ---------------------------------------- |
 | `ping()`                            | Sanity check                             |
+| `warmup()`                          | Warm SQL warehouse in the background     |
 | `discover_namespace()`              | Detect Unity Catalog vs legacy metastore |
 | `list_schemas(catalog?)`            | List schemas                             |
 | `list_tables(namespace, schema)`    | List tables                              |
@@ -150,6 +151,17 @@ If you prefer the system Python, change `command` back to `python` and ensure th
 dependencies are installed globally.
 
 Restart Codex after editing.
+
+---
+
+## Warming up the SQL warehouse
+
+Cold starts can take longer than the MCP tool timeout. You have two options:
+
+* Call `warmup()` first to trigger a background connection, then run your query.
+* Warm it manually in DBeaver by running `SELECT 1` in the same warehouse.
+
+Once the warehouse is running, `discover_namespace()` and `list_schemas()` should respond quickly.
 
 ---
 

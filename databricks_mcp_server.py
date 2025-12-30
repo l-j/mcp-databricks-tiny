@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -84,6 +85,11 @@ ALLOWED_CATALOGS, ALLOWED_SCHEMAS = _load_allowlist_env()
 DEFAULT_MAX_ROWS = int(os.getenv("DBX_DEFAULT_MAX_ROWS", "1000"))
 HARD_MAX_ROWS = int(os.getenv("DBX_HARD_MAX_ROWS", "5000"))
 
+_WARMUP_LOCK = threading.Lock()
+_WARMUP_INFLIGHT = False
+_WARMUP_LAST_OK: Optional[int] = None
+_WARMUP_LAST_ERROR: Optional[str] = None
+
 def _env(name: str) -> str:
     v = os.getenv(name)
     if not v:
@@ -143,6 +149,21 @@ def _fetch(cur, max_rows: int) -> Dict[str, Any]:
         "row_count": len(rows),
     }
 
+def _warmup_worker() -> None:
+    global _WARMUP_INFLIGHT, _WARMUP_LAST_OK, _WARMUP_LAST_ERROR
+    try:
+        with _connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+                cur.fetchone()
+        _WARMUP_LAST_OK = int(time.time())
+        _WARMUP_LAST_ERROR = None
+    except Exception as exc:
+        _WARMUP_LAST_ERROR = str(exc)
+    finally:
+        with _WARMUP_LOCK:
+            _WARMUP_INFLIGHT = False
+
 def _split_3part(name: str) -> Tuple[Optional[str], Optional[str], Optional[str]]:
     """
     Try to parse catalog.schema.table (UC) or database.schema.table style.
@@ -176,6 +197,30 @@ def _enforce_allowlists_from_name(full_name: str) -> None:
 def ping() -> Dict[str, Any]:
     """Sanity check that the MCP server is running."""
     return {"status": "ok", "server": "databricks-tiny", "time": int(time.time())}
+
+@mcp.tool()
+def warmup() -> Dict[str, Any]:
+    """
+    Trigger a background connection to wake the SQL warehouse.
+    Returns immediately so clients don't time out on cold start.
+    """
+    global _WARMUP_INFLIGHT
+    with _WARMUP_LOCK:
+        if _WARMUP_INFLIGHT:
+            return {
+                "status": "in_progress",
+                "last_ok": _WARMUP_LAST_OK,
+                "last_error": _WARMUP_LAST_ERROR,
+            }
+        _WARMUP_INFLIGHT = True
+
+    t = threading.Thread(target=_warmup_worker, daemon=True)
+    t.start()
+    return {
+        "status": "started",
+        "last_ok": _WARMUP_LAST_OK,
+        "last_error": _WARMUP_LAST_ERROR,
+    }
 
 @mcp.tool()
 def discover_namespace() -> Dict[str, Any]:
