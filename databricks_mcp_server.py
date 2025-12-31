@@ -99,6 +99,10 @@ def _env(name: str) -> str:
         )
     return v
 
+def _env_present(name: str) -> bool:
+    v = os.getenv(name)
+    return bool(v and v.strip())
+
 def _connect():
     """
     Uses the Databricks SQL Connector. Common vars:
@@ -197,6 +201,36 @@ def _enforce_allowlists_from_name(full_name: str) -> None:
 def ping() -> Dict[str, Any]:
     """Sanity check that the MCP server is running."""
     return {"status": "ok", "server": "databricks-tiny", "time": int(time.time())}
+
+@mcp.tool()
+def healthcheck(probe: bool = False) -> Dict[str, Any]:
+    """
+    Check environment readiness and optional connection probe.
+    Set probe=True to attempt a lightweight SELECT 1.
+    """
+    env_status = {
+        "DATABRICKS_SERVER_HOSTNAME": _env_present("DATABRICKS_SERVER_HOSTNAME"),
+        "DATABRICKS_HTTP_PATH": _env_present("DATABRICKS_HTTP_PATH"),
+        "DATABRICKS_TOKEN": _env_present("DATABRICKS_TOKEN"),
+    }
+    result: Dict[str, Any] = {
+        "env": env_status,
+        "warmup": {
+            "in_flight": _WARMUP_INFLIGHT,
+            "last_ok": _WARMUP_LAST_OK,
+            "last_error": _WARMUP_LAST_ERROR,
+        },
+    }
+    if probe:
+        try:
+            with _connect() as conn:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT 1")
+                    cur.fetchone()
+            result["probe"] = {"status": "ok"}
+        except Exception as exc:
+            result["probe"] = {"status": "error", "error": str(exc)}
+    return result
 
 @mcp.tool()
 def warmup() -> Dict[str, Any]:
@@ -310,6 +344,11 @@ def run_query_readonly(sql_text: str, max_rows: int = DEFAULT_MAX_ROWS) -> Dict[
         "max_rows": max_rows,
         **res,
     }
+
+@mcp.tool()
+def run_query_preview(sql_text: str, max_rows: int = 50) -> Dict[str, Any]:
+    """Run a read-only query with a small default row cap for quick previews."""
+    return run_query_readonly(sql_text, max_rows=max_rows)
 
 # ----------------------------
 # Entrypoint (stdio transport)

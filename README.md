@@ -94,11 +94,13 @@ $env:DATABRICKS_TOKEN="***"
 | Tool                                | Description                              |
 | ----------------------------------- | ---------------------------------------- |
 | `ping()`                            | Sanity check                             |
+| `healthcheck(probe?)`               | Env readiness + optional probe           |
 | `warmup()`                          | Warm SQL warehouse in the background     |
 | `discover_namespace()`              | Detect Unity Catalog vs legacy metastore |
 | `list_schemas(catalog?)`            | List schemas                             |
 | `list_tables(namespace, schema)`    | List tables                              |
 | `describe_table(full_name)`         | Describe table columns                   |
+| `run_query_preview(sql, max_rows?)` | Read-only query preview                  |
 | `run_query_readonly(sql, max_rows)` | Read-only SQL query with guardrails      |
 
 ### Read-only enforcement
