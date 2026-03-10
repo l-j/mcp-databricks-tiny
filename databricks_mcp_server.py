@@ -20,12 +20,18 @@ import os
 import re
 import threading
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from databricks import sql  # databricks-sql-connector
+from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP  # MCP Python SDK
 
 mcp = FastMCP("databricks-tiny")
+PROJECT_DIR = Path(__file__).resolve().parent
+
+# Load repo-local secrets/config from .env if present.
+load_dotenv(PROJECT_DIR / ".env")
 
 # ----------------------------
 # Guardrails / configuration
@@ -95,7 +101,7 @@ def _env(name: str) -> str:
     if not v:
         raise RuntimeError(
             f"Missing env var: {name}. "
-            f"Set it in your shell or in Codex config.toml under mcp_servers.<name>.env."
+            f"Set it in your shell or in {PROJECT_DIR / '.env'}."
         )
     return v
 
@@ -356,3 +362,5 @@ def run_query_preview(sql_text: str, max_rows: int = 50) -> Dict[str, Any]:
 
 if __name__ == "__main__":
     mcp.run()
+
+

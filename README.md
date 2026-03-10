@@ -61,10 +61,12 @@ pip install -r requirements.txt
 
 ## Environment variables (Databricks)
 
-You **do not need these yet**.
-The server will start without them, but Databricks tools will fail gracefully.
+The server loads a repo-local `.env` file automatically via `python-dotenv`.
 
-When access is available, set:
+Create a local `.env` file in the project root by copying `.env.example`.
+That file is ignored by Git.
+
+Required variables:
 
 | Variable                     | Description                                   |
 | ---------------------------- | --------------------------------------------- |
@@ -72,7 +74,7 @@ When access is available, set:
 | `DATABRICKS_HTTP_PATH`       | e.g. `/sql/1.0/warehouses/<warehouse-id>`     |
 | `DATABRICKS_TOKEN`           | PAT **or** OAuth access token                 |
 
-### Optional guardrails
+Optional guardrails:
 
 | Variable               | Purpose                              |
 | ---------------------- | ------------------------------------ |
@@ -81,12 +83,12 @@ When access is available, set:
 | `DBX_DEFAULT_MAX_ROWS` | Default row cap (default: 1000)      |
 | `DBX_HARD_MAX_ROWS`    | Absolute row cap (default: 5000)     |
 
-Example (PowerShell):
+Example `.env`:
 
-```powershell
-$env:DATABRICKS_SERVER_HOSTNAME="adb-xxx.azuredatabricks.net"
-$env:DATABRICKS_HTTP_PATH="/sql/1.0/warehouses/abc123"
-$env:DATABRICKS_TOKEN="***"
+```env
+DATABRICKS_SERVER_HOSTNAME=adb-xxx.azuredatabricks.net
+DATABRICKS_HTTP_PATH=/sql/1.0/warehouses/abc123
+DATABRICKS_TOKEN=your-token-here
 ```
 
 ## MCP tools exposed
@@ -115,6 +117,23 @@ $env:DATABRICKS_TOKEN="***"
 
 ---
 
+## Smoke test
+
+Run a quick Python-level smoke test from the repo root:
+
+```powershell
+python test_server.py
+```
+
+Optional:
+
+```powershell
+python test_server.py --discover-namespace
+python test_server.py --no-probe
+```
+
+`--discover-namespace` verifies the MCP tool can connect and inspect the Databricks namespace.
+`--no-probe` only checks local config/env loading without opening a live Databricks session.
 ## Running the server manually (optional)
 
 ```powershell
@@ -139,22 +158,17 @@ Add this to your Codex config file:
 
 ```toml
 [mcp_servers.databricks_tiny]
-command = "C:\\Dev\\Projects\\mcp-databricks-tiny\\.venv\\Scripts\\python.exe"
-args = ["C:\\Dev\\Projects\\mcp-databricks-tiny\\databricks_mcp_server.py"]
-env = {
-  # Add env variable values here:
-  # "DATABRICKS_SERVER_HOSTNAME" = "adb-xxx.azuredatabricks.net",
-  # "DATABRICKS_HTTP_PATH" = "/sql/1.0/warehouses/<id>",
-  # "DATABRICKS_TOKEN" = "${env:DATABRICKS_TOKEN}"
-}
+command = "C:\Dev\Projects\mcp-databricks-tiny\.venv\Scripts\python.exe"
+args = ["C:\Dev\Projects\mcp-databricks-tiny\databricks_mcp_server.py"]
 ```
+
+The Databricks connection values live in the MCP server repo's local `.env` file,
+not in Codex `config.toml`.
 
 If you prefer the system Python, change `command` back to `python` and ensure the
 dependencies are installed globally.
 
 Restart Codex after editing.
-
----
 
 ## Warming up the SQL warehouse
 
@@ -218,3 +232,6 @@ This confirms:
 
 Internal developer tool.
 Not intended for redistribution or client delivery without review.
+
+
+
