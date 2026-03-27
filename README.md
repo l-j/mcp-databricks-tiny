@@ -158,8 +158,8 @@ Add this to your Codex config file:
 
 ```toml
 [mcp_servers.databricks_tiny]
-command = "C:\Dev\Projects\mcp-databricks-tiny\.venv\Scripts\python.exe"
-args = ["C:\Dev\Projects\mcp-databricks-tiny\databricks_mcp_server.py"]
+command = 'C:\Dev\Projects\mcp-databricks-tiny\.venv\Scripts\python.exe'
+args = ['C:\Dev\Projects\mcp-databricks-tiny\databricks_mcp_server.py']
 ```
 
 The Databricks connection values live in the MCP server repo's local `.env` file,
