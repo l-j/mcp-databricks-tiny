@@ -113,8 +113,34 @@ def _load_allowlist_env() -> Tuple[set[str], set[str]]:
 
 ALLOWED_CATALOGS, ALLOWED_SCHEMAS = _load_allowlist_env()
 
-DEFAULT_MAX_ROWS = int(os.getenv("DBX_DEFAULT_MAX_ROWS", "1000"))
-HARD_MAX_ROWS = int(os.getenv("DBX_HARD_MAX_ROWS", "5000"))
+CONFIG_WARNINGS: list[str] = []
+
+def _load_int_env(name: str, default: int, minimum: int = 1) -> int:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        CONFIG_WARNINGS.append(
+            f"Invalid integer for {name}: {raw!r}. Falling back to default {default}."
+        )
+        return default
+    if value < minimum:
+        CONFIG_WARNINGS.append(
+            f"{name} must be >= {minimum}. Falling back to default {default}."
+        )
+        return default
+    return value
+
+DEFAULT_MAX_ROWS = _load_int_env("DBX_DEFAULT_MAX_ROWS", 1000)
+HARD_MAX_ROWS = _load_int_env("DBX_HARD_MAX_ROWS", 5000)
+if DEFAULT_MAX_ROWS > HARD_MAX_ROWS:
+    CONFIG_WARNINGS.append(
+        "DBX_DEFAULT_MAX_ROWS is greater than DBX_HARD_MAX_ROWS. "
+        f"Clamping default row cap to {HARD_MAX_ROWS}."
+    )
+    DEFAULT_MAX_ROWS = HARD_MAX_ROWS
 
 _WARMUP_LOCK = threading.Lock()
 _WARMUP_INFLIGHT = False
@@ -201,8 +227,7 @@ def _warmup_worker() -> None:
 
 def _enforce_allowlists_from_name(full_name: str) -> None:
     """
-    Enforce catalog/schema allowlists if provided.
-    If parsing fails, we skip allowlist enforcement (dev convenience).
+    Enforce catalog/schema allowlists for a validated three-part object name.
     """
     if not (ALLOWED_CATALOGS or ALLOWED_SCHEMAS):
         return
@@ -236,6 +261,7 @@ def healthcheck(probe: bool = False) -> Dict[str, Any]:
     }
     result: Dict[str, Any] = {
         "env": env_status,
+        "config_warnings": CONFIG_WARNINGS,
         "warmup": {
             "in_flight": _WARMUP_INFLIGHT,
             "last_ok": _WARMUP_LAST_OK,
