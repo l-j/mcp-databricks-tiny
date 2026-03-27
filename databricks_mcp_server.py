@@ -21,7 +21,7 @@ import re
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from databricks import sql  # databricks-sql-connector
 from dotenv import load_dotenv
@@ -66,6 +66,7 @@ BLOCKLIST = re.compile(
 # Simple comment stripping for prefix checks
 LINE_COMMENT = re.compile(r"--.*?$", re.MULTILINE)
 BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
+IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 def _strip_comments(sql_text: str) -> str:
     s = BLOCK_COMMENT.sub(" ", sql_text)
@@ -78,6 +79,30 @@ def _first_token(sql_text: str) -> str:
     s = re.sub(r"^[\s(]+", "", s)
     m = re.match(r"([A-Za-z]+)", s)
     return (m.group(1) if m else "").upper()
+
+def _validate_identifier(value: str, label: str) -> str:
+    s = value.strip()
+    if not s:
+        raise ValueError(f"Blocked: {label} cannot be empty.")
+    if not IDENTIFIER_RE.fullmatch(s):
+        raise ValueError(
+            f"Blocked: {label} must be a simple identifier containing only "
+            "letters, numbers, and underscores, and cannot start with a number."
+        )
+    return s
+
+def _validate_full_name(full_name: str) -> Tuple[str, str, str]:
+    parts = [p.strip() for p in full_name.split(".")]
+    if len(parts) != 3 or any(not p for p in parts):
+        raise ValueError(
+            "Blocked: full_name must be exactly catalog.schema.table "
+            "or db.schema.table."
+        )
+    return (
+        _validate_identifier(parts[0], "catalog/db"),
+        _validate_identifier(parts[1], "schema"),
+        _validate_identifier(parts[2], "table"),
+    )
 
 def _load_allowlist_env() -> Tuple[set[str], set[str]]:
     catalogs = set(filter(None, (os.getenv("DBX_ALLOWED_CATALOGS", "")).split(",")))
@@ -174,16 +199,6 @@ def _warmup_worker() -> None:
         with _WARMUP_LOCK:
             _WARMUP_INFLIGHT = False
 
-def _split_3part(name: str) -> Tuple[Optional[str], Optional[str], Optional[str]]:
-    """
-    Try to parse catalog.schema.table (UC) or database.schema.table style.
-    Returns (part1, part2, part3) or (None, None, None) if not 3 parts.
-    """
-    parts = [p.strip() for p in name.split(".") if p.strip()]
-    if len(parts) == 3:
-        return parts[0], parts[1], parts[2]
-    return None, None, None
-
 def _enforce_allowlists_from_name(full_name: str) -> None:
     """
     Enforce catalog/schema allowlists if provided.
@@ -192,7 +207,7 @@ def _enforce_allowlists_from_name(full_name: str) -> None:
     if not (ALLOWED_CATALOGS or ALLOWED_SCHEMAS):
         return
 
-    p1, p2, _ = _split_3part(full_name)
+    p1, p2, _ = _validate_full_name(full_name)
     # For UC, p1=catalog, p2=schema. For legacy, p1=db, p2=schema.
     if p1 and ALLOWED_CATALOGS and p1 not in ALLOWED_CATALOGS:
         raise ValueError(f"Blocked: catalog/db '{p1}' is not in DBX_ALLOWED_CATALOGS.")
@@ -293,6 +308,7 @@ def list_schemas(catalog_or_db: Optional[str] = None) -> Dict[str, Any]:
     If catalog_or_db omitted, runs SHOW SCHEMAS (context-dependent).
     """
     if catalog_or_db:
+        catalog_or_db = _validate_identifier(catalog_or_db, "catalog/db")
         if ALLOWED_CATALOGS and catalog_or_db not in ALLOWED_CATALOGS:
             raise ValueError(f"Blocked: '{catalog_or_db}' not in DBX_ALLOWED_CATALOGS.")
         q = f"SHOW SCHEMAS IN {catalog_or_db}"
@@ -311,6 +327,8 @@ def list_tables(namespace: str, schema: str) -> Dict[str, Any]:
     For Unity Catalog: namespace=catalog, schema=schema
     For legacy: namespace=database, schema=schema (often 'default')
     """
+    namespace = _validate_identifier(namespace, "namespace")
+    schema = _validate_identifier(schema, "schema")
     if ALLOWED_CATALOGS and namespace not in ALLOWED_CATALOGS:
         raise ValueError(f"Blocked: namespace '{namespace}' not in DBX_ALLOWED_CATALOGS.")
     if ALLOWED_SCHEMAS and schema not in ALLOWED_SCHEMAS:
@@ -326,7 +344,8 @@ def list_tables(namespace: str, schema: str) -> Dict[str, Any]:
 def describe_table(full_name: str) -> Dict[str, Any]:
     """DESCRIBE a table (catalog.schema.table or db.schema.table)."""
     _enforce_allowlists_from_name(full_name)
-    q = f"DESCRIBE {full_name}"
+    catalog_or_db, schema, table = _validate_full_name(full_name)
+    q = f"DESCRIBE {catalog_or_db}.{schema}.{table}"
     with _connect() as conn:
         with conn.cursor() as cur:
             cur.execute(q)
