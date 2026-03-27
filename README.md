@@ -54,8 +54,6 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
----
-
 ## Python environment setup
 
 Navigate to the project folder in PowerShell.
@@ -84,8 +82,6 @@ pip install -r requirements.txt
 ```powershell
 pip install -r requirements-dev.txt
 ```
-
----
 
 ## Environment variables (Databricks)
 
@@ -200,8 +196,6 @@ pytest tests\test_databricks_mcp_server.py
 
 These tests cover the local safety and configuration logic without requiring a live Databricks connection.
 
----
-
 ## Running the server manually (optional)
 
 ```powershell
@@ -209,8 +203,6 @@ python databricks_mcp_server.py
 ```
 
 You should see no output -- MCP communicates over stdio.
-
----
 
 ## Codex MCP configuration
 
@@ -238,8 +230,6 @@ dependencies are installed globally.
 
 Restart Codex after editing.
 
----
-
 ## Warming up the SQL warehouse
 
 Cold starts can take longer than the MCP tool timeout. You have two options:
@@ -248,8 +238,6 @@ Cold starts can take longer than the MCP tool timeout. You have two options:
 * Warm it manually in DBeaver by running `SELECT 1` in the same warehouse.
 
 Once the warehouse is running, `discover_namespace()` and `list_schemas()` should respond quickly.
-
----
 
 ## Testing without Databricks access
 
@@ -264,8 +252,6 @@ This confirms:
 * Codex can talk to it
 * Errors are clean and non-destructive
 
----
-
 ## Authentication notes
 
 * This server accepts **any Databricks bearer token**
@@ -274,8 +260,6 @@ This confirms:
   * a **Personal Access Token (PAT)**
   * an **OAuth access token** (service principal)
 * Token refresh is intentionally out of scope for this dev tool
-
----
 
 ## Security model
 
@@ -289,8 +273,6 @@ This server is designed to reduce risk, not eliminate it completely.
 
 Use a least-privilege token and keep the allowed catalogs/schemas narrow if you plan to share this setup.
 
----
-
 ## Why this exists (design rationale)
 
 * Safer than generic Databricks MCP servers
@@ -300,17 +282,34 @@ Use a least-privilege token and keep the allowed catalogs/schemas narrow if you 
 * Matches execution-focused DevOps workflows
 * Can be extended later (export to JSONL / Parquet)
 
----
-
-## Future extensions (optional)
+## Future roadmap
 
 * `export_query_jsonl(sql, path)`
 * `export_query_parquet(sql, path)`
+* Python package artifacts (`pyproject.toml`, wheel, source distribution)
 * Structured logging
 * Containerization (Docker)
 * OAuth token refresh helper
 
----
+## Changelog
+
+This project uses semantic versioning. `0.1.0` is the first public release.
+
+### 0.1.0
+
+First public release of the Databricks Tiny MCP Server.
+
+Included in this release:
+
+* Core MCP tools for `ping`, `discover_namespace`, `list_schemas`, `list_tables`, `describe_table`, `run_query_preview`, and `run_query_readonly`
+* Read-only SQL enforcement with row caps and optional catalog/schema allowlists
+* `warmup()` and `healthcheck()` helpers for cold warehouses and startup diagnostics
+* Local `.env` loading via `python-dotenv` and a matching `.env.example`
+* Smoke test script via `python test_server.py`
+* Pytest coverage for local safety and configuration logic
+* README cleanup for public usage, setup, and Codex MCP configuration
+* MIT licensing and versioned dependency ranges in `requirements.txt`
+* Identifier validation hardening for schema/table lookup tools
 
 ## License / usage
 
