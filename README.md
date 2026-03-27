@@ -313,7 +313,7 @@ Included in this release:
 
 ## License / usage
 
-Released under the MIT License. See [LICENSE](C:/Dev/Projects/mcp-databricks-tiny/LICENSE).
+Released under the MIT License. See [LICENSE](/LICENSE).
 
 ## Support / Questions
 
