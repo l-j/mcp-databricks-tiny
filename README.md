@@ -1,23 +1,20 @@
 # Databricks Tiny MCP Server
 
-Databricks Tiny MCP Server is a small, local-first MCP server for Azure Databricks SQL Warehouses. It gives Codex and other MCP-aware agents a controlled way to inspect catalogs, schemas, tables, and run read-only SQL queries, with practical guardrails like row caps, identifier validation, optional allowlists, environment-based configuration, and a warmup path for cold warehouses.
+MCP Databricks Tiny is a small, local-first MCP server that helps you connect Codex and other MCP-aware AI tools to Azure Databricks SQL Warehouses with a safer, simpler setup. Built for practical local development, it provides controlled schema discovery and read-only SQL access for inspecting catalogs, schemas, and tables, with guardrails like row caps, identifier validation, environment-based configuration, optional whitelists, and a warmup path for cold warehouses.
 
-Highlights:
+This project is built for developers who want a simple, practical bridge between AI coding agents and Azure Databricks SQL Warehouses. It keeps the workflow simple for local development while focusing on the features that matter most: safe read-only querying, schema and table inspection, configurable guardrails, lightweight setup, and fast diagnostics when a warehouse is cold or configuration is incomplete.
 
-* MCP over **stdio**
-* Uses **databricks-sql-connector**
-* **Read-only enforcement** (blocks DDL/DML)
-* Row caps
-* Optional catalog/schema allowlists
-* Simple local `.env` configuration and smoke tests
+## Features
 
-## What this is for
-
-* Local development while building AI / ML pipelines
-* Exploring Databricks schemas and tables
-* Running **safe, read-only SQL queries**
-* Pulling sample data for downstream scripts (training, validation, etc.)
-* Avoiding accidental destructive queries from LLMs
+* Local-first MCP server over **stdio** for Codex and other MCP-aware tools
+* Azure Databricks SQL Warehouse connectivity via **databricks-sql-connector**
+* Safe, **read-only SQL execution** with prefix checks and blocked write/admin keywords
+* Schema exploration tools for namespaces, schemas, tables, and table descriptions
+* Configurable row caps for controlled previews and query results
+* Identifier validation to reduce injection risk in lookup-style tools
+* Optional catalog and schema whitelists to narrow accessible data
+* Repo-local `.env` configuration with lightweight smoke tests
+* `healthcheck()` and `warmup()` helpers for startup diagnostics and cold warehouses
 
 ## What this is NOT
 
@@ -25,6 +22,11 @@ Highlights:
 * Not a replacement for Databricks permissions or governance
 * Does not manage jobs, clusters, permissions, or writes
 * Does not implement OAuth flows internally
+
+## Repo URL
+
+View project and clone from Github here -
+https://github.com/compkick/mcp-databricks-tiny
 
 ## Requirements
 
@@ -218,9 +220,11 @@ Add this to your Codex config file:
 
 ```toml
 [mcp_servers.databricks_tiny]
-command = 'C:\Dev\Projects\mcp-databricks-tiny\.venv\Scripts\python.exe'
-args = ['C:\Dev\Projects\mcp-databricks-tiny\databricks_mcp_server.py']
+command = 'PROJECT_DIR\mcp-databricks-tiny\.venv\Scripts\python.exe'
+args = ['PROJECT_DIR\mcp-databricks-tiny\databricks_mcp_server.py']
 ```
+
+Replace `PROJECT_DIR` with the full path to the parent folder where this repo lives on your machine. For example, if the repo is in `C:\Dev\Projects`, the paths above should point to `C:\Dev\Projects\mcp-databricks-tiny\...`.
 
 The Databricks connection values live in the MCP server repo's local `.env` file,
 not in Codex `config.toml`.
@@ -282,15 +286,6 @@ Use a least-privilege token and keep the allowed catalogs/schemas narrow if you 
 * Matches execution-focused DevOps workflows
 * Can be extended later (export to JSONL / Parquet)
 
-## Future roadmap
-
-* `export_query_jsonl(sql, path)`
-* `export_query_parquet(sql, path)`
-* Python package artifacts (`pyproject.toml`, wheel, source distribution)
-* Structured logging
-* Containerization (Docker)
-* OAuth token refresh helper
-
 ## Changelog
 
 This project uses semantic versioning. `0.1.0` is the first public release.
@@ -310,6 +305,15 @@ Included in this release:
 * README cleanup for public usage, setup, and Codex MCP configuration
 * MIT licensing and versioned dependency ranges in `requirements.txt`
 * Identifier validation hardening for schema/table lookup tools
+
+## Future roadmap
+
+* `export_query_jsonl(sql, path)`
+* `export_query_parquet(sql, path)`
+* Python package artifacts (`pyproject.toml`, wheel, source distribution)
+* Structured logging
+* Containerization (Docker)
+* OAuth token refresh helper
 
 ## License / usage
 
