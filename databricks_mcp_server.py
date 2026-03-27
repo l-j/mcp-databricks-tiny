@@ -1,0 +1,274 @@
+"""
+databricks_mcp_server.py
+Tiny MCP server for Databricks (Azure Databricks) over stdio.
+
+Env vars (when you get access):
+  DATABRICKS_SERVER_HOSTNAME   e.g. adb-1234567890123456.7.azuredatabricks.net
+  DATABRICKS_HTTP_PATH         e.g. /sql/1.0/warehouses/<warehouse-id>
+  DATABRICKS_TOKEN             PAT or OAuth access token
+
+Optional guardrails:
+  DBX_ALLOWED_CATALOGS         comma-separated (Unity Catalog) e.g. main,prod
+  DBX_ALLOWED_SCHEMAS          comma-separated e.g. gold,analytics
+  DBX_DEFAULT_MAX_ROWS         default row cap (int) e.g. 1000
+  DBX_HARD_MAX_ROWS            hard row cap (int) e.g. 5000
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+from databricks import sql  # databricks-sql-connector
+from mcp.server.fastmcp import FastMCP  # MCP Python SDK
+
+mcp = FastMCP("databricks-tiny")
+
+# ----------------------------
+# Guardrails / configuration
+# ----------------------------
+
+# Strong read-only enforcement: allow only queries that begin with these keywords.
+# (LLMs can be “creative”; keep this strict for safety.)
+ALLOWED_PREFIXES = (
+    "SELECT",
+    "WITH",      # CTEs that end in SELECT
+    "SHOW",
+    "DESCRIBE",
+    "DESC",
+    "EXPLAIN",
+)
+
+# Blocklist keywords to catch anything dangerous even if it starts with e.g. WITH.
+BLOCKLIST = re.compile(
+    r"\b("
+    r"INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|TRUNCATE|REPLACE|"
+    r"GRANT|REVOKE|VACUUM|OPTIMIZE|REFRESH|RESTORE|"
+    r"SET\s+|USE\s+|"
+    r"ADD\s+|REMOVE\s+|"
+    r"MSCK|ANALYZE|"
+    r"COPY\s+INTO|"
+    r"PUT|GET|"
+    r"CALL|EXEC|EXECUTE"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# Simple comment stripping for prefix checks
+LINE_COMMENT = re.compile(r"--.*?$", re.MULTILINE)
+BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
+
+def _strip_comments(sql_text: str) -> str:
+    s = BLOCK_COMMENT.sub(" ", sql_text)
+    s = LINE_COMMENT.sub(" ", s)
+    return s
+
+def _first_token(sql_text: str) -> str:
+    s = _strip_comments(sql_text).strip()
+    # Collapse leading whitespace and parentheses
+    s = re.sub(r"^[\s(]+", "", s)
+    m = re.match(r"([A-Za-z]+)", s)
+    return (m.group(1) if m else "").upper()
+
+def _load_allowlist_env() -> Tuple[set[str], set[str]]:
+    catalogs = set(filter(None, (os.getenv("DBX_ALLOWED_CATALOGS", "")).split(",")))
+    schemas = set(filter(None, (os.getenv("DBX_ALLOWED_SCHEMAS", "")).split(",")))
+    catalogs = {c.strip() for c in catalogs if c.strip()}
+    schemas = {s.strip() for s in schemas if s.strip()}
+    return catalogs, schemas
+
+ALLOWED_CATALOGS, ALLOWED_SCHEMAS = _load_allowlist_env()
+
+DEFAULT_MAX_ROWS = int(os.getenv("DBX_DEFAULT_MAX_ROWS", "1000"))
+HARD_MAX_ROWS = int(os.getenv("DBX_HARD_MAX_ROWS", "5000"))
+
+def _env(name: str) -> str:
+    v = os.getenv(name)
+    if not v:
+        raise RuntimeError(
+            f"Missing env var: {name}. "
+            f"Set it in your shell or in Codex config.toml under mcp_servers.<name>.env."
+        )
+    return v
+
+def _connect():
+    """
+    Uses the Databricks SQL Connector. Common vars:
+      DATABRICKS_SERVER_HOSTNAME, DATABRICKS_HTTP_PATH, DATABRICKS_TOKEN
+    """
+    hostname = _env("DATABRICKS_SERVER_HOSTNAME")
+    http_path = _env("DATABRICKS_HTTP_PATH")
+    token = _env("DATABRICKS_TOKEN")
+
+    return sql.connect(
+        server_hostname=hostname,
+        http_path=http_path,
+        access_token=token,
+    )
+
+def _enforce_readonly(sql_text: str) -> None:
+    if not sql_text or not sql_text.strip():
+        raise ValueError("Empty SQL text.")
+
+    token = _first_token(sql_text)
+    if token not in ALLOWED_PREFIXES:
+        raise ValueError(
+            f"Blocked: only {', '.join(ALLOWED_PREFIXES)} statements are allowed. "
+            f"Detected leading token: {token or '(none)'}"
+        )
+
+    # Secondary safety net
+    if BLOCKLIST.search(sql_text):
+        raise ValueError("Blocked: query contains a non-read-only keyword.")
+
+def _cap_rows(max_rows: int) -> int:
+    try:
+        n = int(max_rows)
+    except Exception:
+        n = DEFAULT_MAX_ROWS
+    if n < 1:
+        n = 1
+    if n > HARD_MAX_ROWS:
+        n = HARD_MAX_ROWS
+    return n
+
+def _fetch(cur, max_rows: int) -> Dict[str, Any]:
+    cols = [d[0] for d in (cur.description or [])]
+    rows = cur.fetchmany(max_rows) if cols else []
+    return {
+        "columns": cols,
+        "rows": [list(r) for r in rows],
+        "row_count": len(rows),
+    }
+
+def _split_3part(name: str) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    """
+    Try to parse catalog.schema.table (UC) or database.schema.table style.
+    Returns (part1, part2, part3) or (None, None, None) if not 3 parts.
+    """
+    parts = [p.strip() for p in name.split(".") if p.strip()]
+    if len(parts) == 3:
+        return parts[0], parts[1], parts[2]
+    return None, None, None
+
+def _enforce_allowlists_from_name(full_name: str) -> None:
+    """
+    Enforce catalog/schema allowlists if provided.
+    If parsing fails, we skip allowlist enforcement (dev convenience).
+    """
+    if not (ALLOWED_CATALOGS or ALLOWED_SCHEMAS):
+        return
+
+    p1, p2, _ = _split_3part(full_name)
+    # For UC, p1=catalog, p2=schema. For legacy, p1=db, p2=schema.
+    if p1 and ALLOWED_CATALOGS and p1 not in ALLOWED_CATALOGS:
+        raise ValueError(f"Blocked: catalog/db '{p1}' is not in DBX_ALLOWED_CATALOGS.")
+    if p2 and ALLOWED_SCHEMAS and p2 not in ALLOWED_SCHEMAS:
+        raise ValueError(f"Blocked: schema '{p2}' is not in DBX_ALLOWED_SCHEMAS.")
+
+# ----------------------------
+# MCP tools
+# ----------------------------
+
+@mcp.tool()
+def ping() -> Dict[str, Any]:
+    """Sanity check that the MCP server is running."""
+    return {"status": "ok", "server": "databricks-tiny", "time": int(time.time())}
+
+@mcp.tool()
+def discover_namespace() -> Dict[str, Any]:
+    """
+    Detect Unity Catalog (SHOW CATALOGS) vs legacy metastore (SHOW DATABASES).
+    Returns basic info and a small sample list.
+    """
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            try:
+                cur.execute("SHOW CATALOGS")
+                res = _fetch(cur, 200)
+                return {"namespace": "unity_catalog", "sample": res}
+            except Exception as e1:
+                try:
+                    cur.execute("SHOW DATABASES")
+                    res = _fetch(cur, 200)
+                    return {"namespace": "legacy", "sample": res}
+                except Exception as e2:
+                    return {
+                        "namespace": "unknown",
+                        "error": "Failed to run SHOW CATALOGS or SHOW DATABASES",
+                        "details": {"show_catalogs": str(e1), "show_databases": str(e2)},
+                    }
+
+@mcp.tool()
+def list_schemas(catalog_or_db: Optional[str] = None) -> Dict[str, Any]:
+    """
+    List schemas in a UC catalog (SHOW SCHEMAS IN <catalog>) or in legacy context.
+    If catalog_or_db omitted, runs SHOW SCHEMAS (context-dependent).
+    """
+    if catalog_or_db:
+        if ALLOWED_CATALOGS and catalog_or_db not in ALLOWED_CATALOGS:
+            raise ValueError(f"Blocked: '{catalog_or_db}' not in DBX_ALLOWED_CATALOGS.")
+        q = f"SHOW SCHEMAS IN {catalog_or_db}"
+    else:
+        q = "SHOW SCHEMAS"
+
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(q)
+            return _fetch(cur, 2000)
+
+@mcp.tool()
+def list_tables(namespace: str, schema: str) -> Dict[str, Any]:
+    """
+    List tables in namespace.schema.
+    For Unity Catalog: namespace=catalog, schema=schema
+    For legacy: namespace=database, schema=schema (often 'default')
+    """
+    if ALLOWED_CATALOGS and namespace not in ALLOWED_CATALOGS:
+        raise ValueError(f"Blocked: namespace '{namespace}' not in DBX_ALLOWED_CATALOGS.")
+    if ALLOWED_SCHEMAS and schema not in ALLOWED_SCHEMAS:
+        raise ValueError(f"Blocked: schema '{schema}' not in DBX_ALLOWED_SCHEMAS.")
+
+    q = f"SHOW TABLES IN {namespace}.{schema}"
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(q)
+            return _fetch(cur, 5000)
+
+@mcp.tool()
+def describe_table(full_name: str) -> Dict[str, Any]:
+    """DESCRIBE a table (catalog.schema.table or db.schema.table)."""
+    _enforce_allowlists_from_name(full_name)
+    q = f"DESCRIBE {full_name}"
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(q)
+            return _fetch(cur, 5000)
+
+@mcp.tool()
+def run_query_readonly(sql_text: str, max_rows: int = DEFAULT_MAX_ROWS) -> Dict[str, Any]:
+    """
+    Run a read-only query. Enforces allowed prefixes + keyword blocklist + row caps.
+    Returns columns/rows/row_count and does fetchmany(max_rows).
+    """
+    _enforce_readonly(sql_text)
+    max_rows = _cap_rows(max_rows)
+
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql_text)
+            res = _fetch(cur, max_rows)
+
+    return {
+        "max_rows": max_rows,
+        **res,
+    }
+
+# ----------------------------
+# Entrypoint (stdio transport)
+# ----------------------------
+
+if __name__ == "__main__":
+    mcp.run()
