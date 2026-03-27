@@ -1,15 +1,15 @@
 # Databricks Tiny MCP Server
 
-A **tiny, read-only MCP server** for local development that lets Codex (or other MCP-aware AI coding agent) safely browse and query **Azure Databricks (SQL Warehouse)**.
+Databricks Tiny MCP Server is a small, local-first MCP server for Azure Databricks SQL Warehouses. It gives Codex and other MCP-aware agents a controlled way to inspect catalogs, schemas, tables, and run read-only SQL queries, with practical guardrails like row caps, identifier validation, optional allowlists, environment-based configuration, and a warmup path for cold warehouses.
 
-This server is intentionally minimal:
+Highlights:
 
 * MCP over **stdio**
 * Uses **databricks-sql-connector**
 * **Read-only enforcement** (blocks DDL/DML)
 * Row caps
 * Optional catalog/schema allowlists
-* Designed for **developer use**, not client delivery
+* Simple local `.env` configuration and smoke tests
 
 ## What this is for
 
@@ -22,7 +22,7 @@ This server is intentionally minimal:
 ## What this is NOT
 
 * Not a full Databricks admin tool
-* Not intended for production or client environments
+* Not a replacement for Databricks permissions or governance
 * Does not manage jobs, clusters, permissions, or writes
 * Does not implement OAuth flows internally
 
@@ -34,9 +34,31 @@ This server is intentionally minimal:
 * Access to an **Azure Databricks SQL Warehouse**
 * Codex (or other MCP-aware AI coding agent) with MCP support enabled
 
+## Quickstart
+
+From the repo root in PowerShell:
+
+```powershell
+py -3.14 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+Copy-Item .env.example .env
+python test_server.py --no-probe
+```
+
+If you want to run the pytest suite too:
+
+```powershell
+pip install -r requirements-dev.txt
+pytest
+```
+
+---
+
 ## Python environment setup
 
-Navigate to the project folder in Powershell
+Navigate to the project folder in PowerShell.
 
 ### 1) Create a virtual environment
 
@@ -55,6 +77,12 @@ python -m pip install --upgrade pip
 
 ```powershell
 pip install -r requirements.txt
+```
+
+### 4) Install test dependencies (optional)
+
+```powershell
+pip install -r requirements-dev.txt
 ```
 
 ---
@@ -125,15 +153,55 @@ Run a quick Python-level smoke test from the repo root:
 python test_server.py
 ```
 
-Optional:
+Common examples:
 
 ```powershell
-python test_server.py --discover-namespace
 python test_server.py --no-probe
+python test_server.py --discover-namespace
+python test_server.py --discover-namespace --no-probe
 ```
 
-`--discover-namespace` verifies the MCP tool can connect and inspect the Databricks namespace.
-`--no-probe` only checks local config/env loading without opening a live Databricks session.
+Sample output shape:
+
+```text
+=== ping ===
+{
+  "status": "ok",
+  "server": "databricks-tiny",
+  "time": 1774630268
+}
+=== healthcheck ===
+{
+  "env": {
+    "DATABRICKS_SERVER_HOSTNAME": true,
+    "DATABRICKS_HTTP_PATH": true,
+    "DATABRICKS_TOKEN": true
+  },
+  "config_warnings": [],
+  "warmup": {
+    "in_flight": false,
+    "last_ok": null,
+    "last_error": null
+  }
+}
+```
+
+`--discover-namespace` verifies the MCP tool can connect and inspect the Databricks namespace. `--no-probe` only checks local config/env loading without opening a live Databricks session.
+
+## Pytest
+
+Run the automated unit tests from the repo root:
+
+```powershell
+pytest
+pytest -q
+pytest tests\test_databricks_mcp_server.py
+```
+
+These tests cover the local safety and configuration logic without requiring a live Databricks connection.
+
+---
+
 ## Running the server manually (optional)
 
 ```powershell
@@ -169,6 +237,8 @@ If you prefer the system Python, change `command` back to `python` and ensure th
 dependencies are installed globally.
 
 Restart Codex after editing.
+
+---
 
 ## Warming up the SQL warehouse
 
@@ -207,6 +277,20 @@ This confirms:
 
 ---
 
+## Security model
+
+This server is designed to reduce risk, not eliminate it completely.
+
+* `run_query_readonly()` and `run_query_preview()` only accept statements that begin with read-only keywords and reject a blocklist of write/admin keywords.
+* `list_schemas()`, `list_tables()`, and `describe_table()` now only accept simple identifier inputs, not arbitrary SQL fragments.
+* Row caps are enforced on fetch size, with configurable default and hard limits.
+* Optional catalog and schema allowlists can narrow what the tools are allowed to inspect.
+* This is still a direct Databricks client using your credentials. It does not sandbox Databricks itself, replace Databricks permissions, or provide complete SQL parsing guarantees.
+
+Use a least-privilege token and keep the allowed catalogs/schemas narrow if you plan to share this setup.
+
+---
+
 ## Why this exists (design rationale)
 
 * Safer than generic Databricks MCP servers
@@ -230,8 +314,9 @@ This confirms:
 
 ## License / usage
 
-Internal developer tool.
-Not intended for redistribution or client delivery without review.
+Released under the MIT License. See [LICENSE](C:/Dev/Projects/mcp-databricks-tiny/LICENSE).
 
+## Support / Questions
 
-
+View project page here - 
+[https://computerkick.com/mcp-databricks-tiny](https://computerkick.com/mcp-databricks-tiny)
