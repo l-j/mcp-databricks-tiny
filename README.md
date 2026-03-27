@@ -288,7 +288,17 @@ Use a least-privilege token and keep the allowed catalogs/schemas narrow if you 
 
 ## Changelog
 
-This project uses semantic versioning. `0.1.0` is the first public release.
+This project uses semantic versioning. `0.1.1` is the current public release.
+
+### 0.1.1
+
+Documentation-focused update for the Databricks Tiny MCP Server.
+
+Included in this release:
+
+* README documentation refinements for public-facing usage and setup guidance
+* License URL correction in the README
+* Changelog, highlights, features, and Codex MCP configuration wording improvements
 
 ### 0.1.0
 
