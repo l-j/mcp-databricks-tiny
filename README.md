@@ -100,6 +100,23 @@ Required variables:
 | `DATABRICKS_HTTP_PATH`       | e.g. `/sql/1.0/warehouses/<warehouse-id>`     |
 | `DATABRICKS_TOKEN`           | PAT **or** OAuth access token                 |
 
+### Databricks CLI / SDK auth (alternative to `DATABRICKS_TOKEN`)
+
+When `DATABRICKS_TOKEN` is not set, the server uses Databricks SDK unified auth,
+so a `databricks auth login` profile works with no token in `.env`:
+
+| Variable                     | Description                                              |
+| ---------------------------- | -------------------------------------------------------- |
+| `DATABRICKS_CONFIG_PROFILE`  | Profile in `~/.databrickscfg`; its `host` is used if `DATABRICKS_SERVER_HOSTNAME` is unset |
+| `DATABRICKS_AUTH_TYPE`       | Optional, e.g. `databricks-cli` or `azure-cli`           |
+
+```env
+DATABRICKS_CONFIG_PROFILE=my-profile
+DATABRICKS_HTTP_PATH=/sql/1.0/warehouses/abc123
+```
+
+Tokens are refreshed automatically by the SDK/CLI.
+
 Optional guardrails:
 
 | Variable               | Purpose                              |

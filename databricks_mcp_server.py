@@ -5,7 +5,12 @@ Tiny MCP server for Databricks (Azure Databricks) over stdio.
 Env vars (when you get access):
   DATABRICKS_SERVER_HOSTNAME   e.g. adb-1234567890123456.7.azuredatabricks.net
   DATABRICKS_HTTP_PATH         e.g. /sql/1.0/warehouses/<warehouse-id>
-  DATABRICKS_TOKEN             PAT or OAuth access token
+  DATABRICKS_TOKEN             PAT or OAuth access token (optional, see below)
+
+When DATABRICKS_TOKEN is not set, Databricks SDK unified auth is used instead,
+e.g. a databricks CLI profile from ~/.databrickscfg (auth_type = databricks-cli):
+  DATABRICKS_CONFIG_PROFILE    profile name; its host is used if hostname is unset
+  DATABRICKS_AUTH_TYPE         optional, e.g. databricks-cli or azure-cli
 
 Optional guardrails:
   DBX_ALLOWED_CATALOGS         comma-separated (Unity Catalog) e.g. main,prod
@@ -16,14 +21,19 @@ Optional guardrails:
 
 from __future__ import annotations
 
+import functools
 import os
 import re
+import subprocess
 import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
+from urllib.parse import urlparse
 
 from databricks import sql  # databricks-sql-connector
+import databricks.sql.client  # noqa: F401  # heavy (pandas/numpy); import before serving stdio
+from databricks.sdk.core import Config
 from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP  # MCP Python SDK
 
@@ -160,19 +170,41 @@ def _env_present(name: str) -> bool:
     v = os.getenv(name)
     return bool(v and v.strip())
 
+def _auth_mode() -> str:
+    return "token" if _env_present("DATABRICKS_TOKEN") else "sdk"
+
+@functools.lru_cache(maxsize=1)
+def _sdk_config() -> Config:
+    # Cached so OAuth/CLI tokens are reused until they expire.
+    hostname = (os.getenv("DATABRICKS_SERVER_HOSTNAME") or "").strip()
+    return Config(host=f"https://{hostname}") if hostname else Config()
+
 def _connect():
     """
     Uses the Databricks SQL Connector. Common vars:
       DATABRICKS_SERVER_HOSTNAME, DATABRICKS_HTTP_PATH, DATABRICKS_TOKEN
+    Falls back to Databricks SDK unified auth when DATABRICKS_TOKEN is unset.
     """
-    hostname = _env("DATABRICKS_SERVER_HOSTNAME")
     http_path = _env("DATABRICKS_HTTP_PATH")
-    token = _env("DATABRICKS_TOKEN")
 
+    if _auth_mode() == "token":
+        return sql.connect(
+            server_hostname=_env("DATABRICKS_SERVER_HOSTNAME"),
+            http_path=http_path,
+            access_token=_env("DATABRICKS_TOKEN"),
+        )
+
+    cfg = _sdk_config()
+    hostname = urlparse(cfg.host).netloc if cfg.host else ""
+    if not hostname:
+        raise RuntimeError(
+            "No Databricks host configured. Set DATABRICKS_SERVER_HOSTNAME or "
+            "DATABRICKS_CONFIG_PROFILE (profile with a host)."
+        )
     return sql.connect(
         server_hostname=hostname,
         http_path=http_path,
-        access_token=token,
+        credentials_provider=lambda: cfg.authenticate,
     )
 
 def _enforce_readonly(sql_text: str) -> None:
@@ -258,8 +290,10 @@ def healthcheck(probe: bool = False) -> Dict[str, Any]:
         "DATABRICKS_SERVER_HOSTNAME": _env_present("DATABRICKS_SERVER_HOSTNAME"),
         "DATABRICKS_HTTP_PATH": _env_present("DATABRICKS_HTTP_PATH"),
         "DATABRICKS_TOKEN": _env_present("DATABRICKS_TOKEN"),
+        "DATABRICKS_CONFIG_PROFILE": _env_present("DATABRICKS_CONFIG_PROFILE"),
     }
     result: Dict[str, Any] = {
+        "auth_mode": _auth_mode(),
         "env": env_status,
         "config_warnings": CONFIG_WARNINGS,
         "warmup": {
@@ -405,7 +439,20 @@ def run_query_preview(sql_text: str, max_rows: int = 50) -> Dict[str, Any]:
 # Entrypoint (stdio transport)
 # ----------------------------
 
+def _detach_child_stdin() -> None:
+    # Children (e.g. databricks CLI for auth) must not inherit the MCP stdio pipe:
+    # on Windows they block on it while the transport has a pending read.
+    original_init = subprocess.Popen.__init__
+
+    def patched_init(self, *args, **kwargs):
+        if kwargs.get("stdin") is None:
+            kwargs["stdin"] = subprocess.DEVNULL
+        original_init(self, *args, **kwargs)
+
+    subprocess.Popen.__init__ = patched_init
+
 if __name__ == "__main__":
+    _detach_child_stdin()
     mcp.run()
 
 

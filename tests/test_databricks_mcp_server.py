@@ -105,3 +105,36 @@ def test_healthcheck_reports_config_warnings(monkeypatch: pytest.MonkeyPatch) ->
     result = server.healthcheck(probe=False)
 
     assert result["config_warnings"] == ["Invalid integer for DBX_DEFAULT_MAX_ROWS"]
+
+
+def test_connect_uses_access_token_when_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABRICKS_SERVER_HOSTNAME", "adb-1.1.azuredatabricks.net")
+    monkeypatch.setenv("DATABRICKS_HTTP_PATH", "/sql/1.0/warehouses/abc")
+    monkeypatch.setenv("DATABRICKS_TOKEN", "tok")
+    captured = {}
+    monkeypatch.setattr(server.sql, "connect", lambda **kw: captured.update(kw))
+
+    server._connect()
+
+    assert captured["access_token"] == "tok"
+    assert "credentials_provider" not in captured
+
+
+def test_connect_uses_sdk_config_without_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeConfig:
+        host = "https://adb-2.2.azuredatabricks.net"
+
+        def authenticate(self):
+            return {"Authorization": "Bearer cli"}
+
+    monkeypatch.delenv("DATABRICKS_TOKEN", raising=False)
+    monkeypatch.delenv("DATABRICKS_SERVER_HOSTNAME", raising=False)
+    monkeypatch.setenv("DATABRICKS_HTTP_PATH", "/sql/1.0/warehouses/abc")
+    monkeypatch.setattr(server, "_sdk_config", lambda: FakeConfig())
+    captured = {}
+    monkeypatch.setattr(server.sql, "connect", lambda **kw: captured.update(kw))
+
+    server._connect()
+
+    assert captured["server_hostname"] == "adb-2.2.azuredatabricks.net"
+    assert captured["credentials_provider"]()() == {"Authorization": "Bearer cli"}
