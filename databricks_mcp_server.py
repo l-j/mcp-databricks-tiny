@@ -11,6 +11,8 @@ When DATABRICKS_TOKEN is not set, Databricks SDK unified auth is used instead,
 e.g. a databricks CLI profile from ~/.databrickscfg (auth_type = databricks-cli):
   DATABRICKS_CONFIG_PROFILE    profile name; its host is used if hostname is unset
   DATABRICKS_AUTH_TYPE         optional, e.g. databricks-cli or azure-cli
+  DATABRICKS_WAREHOUSE_ID      used if DATABRICKS_HTTP_PATH is unset; falls back to
+                               the profile's warehouse_id
 
 Optional guardrails:
   DBX_ALLOWED_CATALOGS         comma-separated (Unity Catalog) e.g. main,prod
@@ -21,6 +23,7 @@ Optional guardrails:
 
 from __future__ import annotations
 
+import configparser
 import functools
 import os
 import re
@@ -179,18 +182,32 @@ def _sdk_config() -> Config:
     hostname = (os.getenv("DATABRICKS_SERVER_HOSTNAME") or "").strip()
     return Config(host=f"https://{hostname}") if hostname else Config()
 
+def _sdk_warehouse_configured() -> bool:
+    """
+    Cheap check (no auth, no network) that an SQL warehouse is resolvable in SDK mode:
+    DATABRICKS_HTTP_PATH, DATABRICKS_WAREHOUSE_ID, or warehouse_id in the config profile.
+    """
+    if _env_present("DATABRICKS_HTTP_PATH") or _env_present("DATABRICKS_WAREHOUSE_ID"):
+        return True
+    cfg_file = os.getenv("DATABRICKS_CONFIG_FILE") or str(Path.home() / ".databrickscfg")
+    profile = (os.getenv("DATABRICKS_CONFIG_PROFILE") or "").strip() or "DEFAULT"
+    parser = configparser.ConfigParser()
+    try:
+        parser.read(cfg_file, encoding="utf-8")
+        return bool(parser.get(profile, "warehouse_id", fallback="").strip())
+    except configparser.Error:
+        return False
+
 def _connect():
     """
     Uses the Databricks SQL Connector. Common vars:
       DATABRICKS_SERVER_HOSTNAME, DATABRICKS_HTTP_PATH, DATABRICKS_TOKEN
     Falls back to Databricks SDK unified auth when DATABRICKS_TOKEN is unset.
     """
-    http_path = _env("DATABRICKS_HTTP_PATH")
-
     if _auth_mode() == "token":
         return sql.connect(
             server_hostname=_env("DATABRICKS_SERVER_HOSTNAME"),
-            http_path=http_path,
+            http_path=_env("DATABRICKS_HTTP_PATH"),
             access_token=_env("DATABRICKS_TOKEN"),
         )
 
@@ -201,6 +218,18 @@ def _connect():
             "No Databricks host configured. Set DATABRICKS_SERVER_HOSTNAME or "
             "DATABRICKS_CONFIG_PROFILE (profile with a host)."
         )
+    http_path = (os.getenv("DATABRICKS_HTTP_PATH") or "").strip()
+    if not http_path:
+        # cfg.warehouse_id resolves DATABRICKS_WAREHOUSE_ID first, then the profile.
+        if not cfg.warehouse_id:
+            # cfg.profile is None when the SDK fell back to the DEFAULT profile.
+            profile = cfg.profile or "DEFAULT"
+            raise RuntimeError(
+                "No SQL warehouse configured. Set DATABRICKS_HTTP_PATH or "
+                f"DATABRICKS_WAREHOUSE_ID, or add warehouse_id to the '{profile}' "
+                "profile in ~/.databrickscfg."
+            )
+        http_path = f"/sql/1.0/warehouses/{cfg.warehouse_id}"
     return sql.connect(
         server_hostname=hostname,
         http_path=http_path,
@@ -289,13 +318,21 @@ def healthcheck(probe: bool = False) -> Dict[str, Any]:
     env_status = {
         "DATABRICKS_SERVER_HOSTNAME": _env_present("DATABRICKS_SERVER_HOSTNAME"),
         "DATABRICKS_HTTP_PATH": _env_present("DATABRICKS_HTTP_PATH"),
+        "DATABRICKS_WAREHOUSE_ID": _env_present("DATABRICKS_WAREHOUSE_ID"),
         "DATABRICKS_TOKEN": _env_present("DATABRICKS_TOKEN"),
         "DATABRICKS_CONFIG_PROFILE": _env_present("DATABRICKS_CONFIG_PROFILE"),
     }
+    warnings = list(CONFIG_WARNINGS)
+    if _auth_mode() == "sdk" and not _sdk_warehouse_configured():
+        warnings.append(
+            "No SQL warehouse configured. Set DATABRICKS_HTTP_PATH or "
+            "DATABRICKS_WAREHOUSE_ID, or add warehouse_id to the config profile "
+            "in ~/.databrickscfg."
+        )
     result: Dict[str, Any] = {
         "auth_mode": _auth_mode(),
         "env": env_status,
-        "config_warnings": CONFIG_WARNINGS,
+        "config_warnings": warnings,
         "warmup": {
             "in_flight": _WARMUP_INFLIGHT,
             "last_ok": _WARMUP_LAST_OK,

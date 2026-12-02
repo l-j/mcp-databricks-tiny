@@ -97,6 +97,7 @@ def test_cap_rows_uses_hard_limit(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_healthcheck_reports_config_warnings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABRICKS_TOKEN", "tok")  # token mode: no SDK warehouse warning
     monkeypatch.setattr(server, "CONFIG_WARNINGS", ["Invalid integer for DBX_DEFAULT_MAX_ROWS"])
     monkeypatch.setattr(server, "_WARMUP_INFLIGHT", False)
     monkeypatch.setattr(server, "_WARMUP_LAST_OK", None)
@@ -138,3 +139,98 @@ def test_connect_uses_sdk_config_without_token(monkeypatch: pytest.MonkeyPatch) 
 
     assert captured["server_hostname"] == "adb-2.2.azuredatabricks.net"
     assert captured["credentials_provider"]()() == {"Authorization": "Bearer cli"}
+
+
+class _WarehouseConfig:
+    host = "https://adb-3.3.azuredatabricks.net"
+    warehouse_id = "wh123"
+    profile = None
+    authenticate = None
+
+
+def _sdk_env(monkeypatch: pytest.MonkeyPatch, config) -> dict:
+    monkeypatch.delenv("DATABRICKS_TOKEN", raising=False)
+    monkeypatch.delenv("DATABRICKS_HTTP_PATH", raising=False)
+    monkeypatch.setattr(server, "_sdk_config", lambda: config)
+    captured: dict = {}
+    monkeypatch.setattr(server.sql, "connect", lambda **kw: captured.update(kw))
+    return captured
+
+
+def test_connect_prefers_http_path_over_warehouse_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured = _sdk_env(monkeypatch, _WarehouseConfig())
+    monkeypatch.setenv("DATABRICKS_HTTP_PATH", "/sql/1.0/warehouses/explicit")
+
+    server._connect()
+
+    assert captured["http_path"] == "/sql/1.0/warehouses/explicit"
+
+
+def test_connect_falls_back_to_warehouse_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured = _sdk_env(monkeypatch, _WarehouseConfig())
+
+    server._connect()
+
+    assert captured["http_path"] == "/sql/1.0/warehouses/wh123"
+
+
+def test_connect_ignores_blank_http_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured = _sdk_env(monkeypatch, _WarehouseConfig())
+    monkeypatch.setenv("DATABRICKS_HTTP_PATH", "   ")
+
+    server._connect()
+
+    assert captured["http_path"] == "/sql/1.0/warehouses/wh123"
+
+
+def test_connect_requires_warehouse_names_default_profile(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = _WarehouseConfig()
+    config.warehouse_id = None
+    _sdk_env(monkeypatch, config)
+
+    with pytest.raises(RuntimeError, match="'DEFAULT' profile"):
+        server._connect()
+
+
+def _healthcheck_env(monkeypatch: pytest.MonkeyPatch, tmp_path, profile_body: str) -> None:
+    cfg = tmp_path / "databrickscfg"
+    cfg.write_text(profile_body, encoding="utf-8")
+    monkeypatch.setenv("DATABRICKS_CONFIG_FILE", str(cfg))
+    monkeypatch.setenv("DATABRICKS_CONFIG_PROFILE", "my-profile")
+    for name in ("DATABRICKS_TOKEN", "DATABRICKS_HTTP_PATH", "DATABRICKS_WAREHOUSE_ID"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_healthcheck_warns_without_warehouse(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    _healthcheck_env(monkeypatch, tmp_path, "[my-profile]\nhost = https://adb-1.azuredatabricks.net\n")
+
+    warnings = server.healthcheck()["config_warnings"]
+
+    assert any("No SQL warehouse configured" in w for w in warnings)
+
+
+def test_healthcheck_no_warning_with_profile_warehouse(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    _healthcheck_env(monkeypatch, tmp_path, "[my-profile]\nwarehouse_id = wh123\n")
+
+    warnings = server.healthcheck()["config_warnings"]
+
+    assert not any("No SQL warehouse configured" in w for w in warnings)
+
+
+def test_healthcheck_no_warning_with_warehouse_env(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    _healthcheck_env(monkeypatch, tmp_path, "[my-profile]\nhost = https://adb-1.azuredatabricks.net\n")
+    monkeypatch.setenv("DATABRICKS_WAREHOUSE_ID", "wh123")
+
+    warnings = server.healthcheck()["config_warnings"]
+
+    assert not any("No SQL warehouse configured" in w for w in warnings)
+
+
+def test_connect_requires_warehouse(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = _WarehouseConfig()
+    config.warehouse_id = None
+    config.profile = "my-profile"
+    _sdk_env(monkeypatch, config)
+
+    with pytest.raises(RuntimeError, match="'my-profile' profile"):
+        server._connect()

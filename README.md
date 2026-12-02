@@ -8,6 +8,7 @@ This project is built for developers who want a simple, practical bridge between
 
 * Local-first MCP server over **stdio** for Codex and other MCP-aware tools
 * Azure Databricks SQL Warehouse connectivity via **databricks-sql-connector**
+* **Token auth (legacy PAT/OAuth)** or **Databricks unified authentication** (e.g. `databricks auth login` CLI profiles) with automatic token refresh
 * Safe, **read-only SQL execution** with prefix checks and blocked write/admin keywords
 * Schema exploration tools for namespaces, schemas, tables, and table descriptions
 * Configurable row caps for controlled previews and query results
@@ -21,7 +22,7 @@ This project is built for developers who want a simple, practical bridge between
 * Not a full Databricks admin tool
 * Not a replacement for Databricks permissions or governance
 * Does not manage jobs, clusters, permissions, or writes
-* Does not implement OAuth flows internally
+* Does not implement OAuth flows internally (delegates to the Databricks unified authentication)
 
 ## Repo URL
 
@@ -56,35 +57,6 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-## Python environment setup
-
-Navigate to the project folder in PowerShell.
-
-### 1) Create a virtual environment
-
-```powershell
-py -3.14 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-```
-
-### 2) Install or upgrade pip
-
-```powershell
-python -m pip install --upgrade pip
-```
-
-### 3) Install dependencies
-
-```powershell
-pip install -r requirements.txt
-```
-
-### 4) Install test dependencies (optional)
-
-```powershell
-pip install -r requirements-dev.txt
-```
-
 ## Environment variables (Databricks)
 
 The server loads a repo-local `.env` file automatically via `python-dotenv`.
@@ -92,32 +64,41 @@ The server loads a repo-local `.env` file automatically via `python-dotenv`.
 Create a local `.env` file in the project root by copying `.env.example`.
 That file is ignored by Git.
 
-Required variables:
+### Token-based auth
 
 | Variable                     | Description                                   |
 | ---------------------------- | --------------------------------------------- |
 | `DATABRICKS_SERVER_HOSTNAME` | e.g. `adb-123456789012.3.azuredatabricks.net` |
 | `DATABRICKS_HTTP_PATH`       | e.g. `/sql/1.0/warehouses/<warehouse-id>`     |
-| `DATABRICKS_TOKEN`           | PAT **or** OAuth access token                 |
+| `DATABRICKS_TOKEN`           | PAT (legacy) **or** OAuth access token        |
 
-### Databricks CLI / SDK auth (alternative to `DATABRICKS_TOKEN`)
+### Databricks unified authentication
 
-When `DATABRICKS_TOKEN` is not set, the server uses Databricks SDK unified auth,
-so a `databricks auth login` profile works with no token in `.env`:
+When `DATABRICKS_TOKEN` is not set, the server uses Databricks unified authentication,
+so a `databricks auth login` profile works with no token in `.env`, and tokens are refreshed automatically by the SDK/CLI.
 
 | Variable                     | Description                                              |
 | ---------------------------- | -------------------------------------------------------- |
-| `DATABRICKS_CONFIG_PROFILE`  | Profile in `~/.databrickscfg`; its `host` is used if `DATABRICKS_SERVER_HOSTNAME` is unset |
-| `DATABRICKS_AUTH_TYPE`       | Optional, e.g. `databricks-cli` or `azure-cli`           |
+| `DATABRICKS_CONFIG_PROFILE`  | The profile from `~/.databrickscfg` (optional) |
+| `DATABRICKS_SERVER_HOSTNAME` | e.g. `adb-123456789012.3.azuredatabricks.net` (optional), `host` from the profile is used if unset |
+| `DATABRICKS_AUTH_TYPE`       | e.g. `databricks-cli` or `azure-cli` (optional), `auth_type` from the profile is used if unset          |
+| `DATABRICKS_HTTP_PATH`       | e.g. `/sql/1.0/warehouses/<warehouse-id>` (optional), `DATABRICKS_WAREHOUSE_ID` is used if unset |
+| `DATABRICKS_WAREHOUSE_ID`    | e.g. `<warehouse-id>` (optional), `warehouse_id` from the profile is used if unset |
 
-```env
-DATABRICKS_CONFIG_PROFILE=my-profile
-DATABRICKS_HTTP_PATH=/sql/1.0/warehouses/abc123
-```
+The SQL warehouse is resolved in this order of precedence; at least one must be set:
+
+1. `DATABRICKS_HTTP_PATH`
+2. `DATABRICKS_WAREHOUSE_ID`, used only if `DATABRICKS_HTTP_PATH` is unset
+3. `warehouse_id` from the profile, used only if both of the above are unset
+
+`DATABRICKS_WAREHOUSE_ID` and the profile's `warehouse_id` are supported by the
+[Databricks SDK for Python](https://github.com/databricks/databricks-sdk-py/blob/main/databricks/sdk/config.py)
+but are not documented by Databricks in the
+[unified authentication fields reference](https://learn.microsoft.com/azure/databricks/dev-tools/auth/env-vars).
 
 Tokens are refreshed automatically by the SDK/CLI.
 
-Optional guardrails:
+### Optional guardrails
 
 | Variable               | Purpose                              |
 | ---------------------- | ------------------------------------ |
@@ -126,12 +107,29 @@ Optional guardrails:
 | `DBX_DEFAULT_MAX_ROWS` | Default row cap (default: 1000)      |
 | `DBX_HARD_MAX_ROWS`    | Absolute row cap (default: 5000)     |
 
-Example `.env`:
+### Example `.env` setups
+
+#### Token-based authentication
 
 ```env
 DATABRICKS_SERVER_HOSTNAME=adb-xxx.azuredatabricks.net
 DATABRICKS_HTTP_PATH=/sql/1.0/warehouses/abc123
 DATABRICKS_TOKEN=your-token-here
+```
+
+#### Profile-based authentication
+
+```env
+DATABRICKS_CONFIG_PROFILE=my-profile
+```
+
+`~/.databrickscfg`:
+
+```ini
+[my-profile]
+host         = https://adb-<host>.azuredatabricks.net
+auth_type    = databricks-cli
+warehouse_id = <warehouse-id>
 ```
 
 ## MCP tools exposed
@@ -187,10 +185,13 @@ Sample output shape:
 }
 === healthcheck ===
 {
+  "auth_mode": "token",
   "env": {
     "DATABRICKS_SERVER_HOSTNAME": true,
     "DATABRICKS_HTTP_PATH": true,
-    "DATABRICKS_TOKEN": true
+    "DATABRICKS_WAREHOUSE_ID": false,
+    "DATABRICKS_TOKEN": true,
+    "DATABRICKS_CONFIG_PROFILE": false
   },
   "config_warnings": [],
   "warmup": {
@@ -200,6 +201,8 @@ Sample output shape:
   }
 }
 ```
+
+`auth_mode` is `token` when `DATABRICKS_TOKEN` is set, otherwise `sdk` (Databricks SDK unified auth).
 
 `--discover-namespace` verifies the MCP tool can connect and inspect the Databricks namespace. `--no-probe` only checks local config/env loading without opening a live Databricks session.
 
@@ -275,12 +278,13 @@ This confirms:
 
 ## Authentication notes
 
-* This server accepts **any Databricks bearer token**
-* That can be:
+* With `DATABRICKS_TOKEN` set, the server accepts **any Databricks bearer token**:
 
-  * a **Personal Access Token (PAT)**
+  * a **Personal Access Token (PAT)**, which Databricks now labels as legacy
   * an **OAuth access token** (service principal)
-* Token refresh is intentionally out of scope for this dev tool
+* Static tokens are not refreshed by the server
+* Without `DATABRICKS_TOKEN`, the server uses **Databricks SDK unified auth** (e.g. a `databricks-cli` or `azure-cli` profile), which refreshes tokens automatically
+* When running as an MCP server, child processes (such as the Databricks CLI used for auth) get a detached stdin so they do not hang on the MCP stdio pipe on Windows
 
 ## Security model
 
@@ -306,6 +310,16 @@ Use a least-privilege token and keep the allowed catalogs/schemas narrow if you 
 ## Changelog
 
 This project uses semantic versioning. `0.1.1` is the current public release.
+
+### Unreleased
+
+* Databricks CLI / SDK unified auth fallback when `DATABRICKS_TOKEN` is unset (`DATABRICKS_CONFIG_PROFILE`, `DATABRICKS_AUTH_TYPE`)
+* SQL warehouse fallback in unified auth mode: `DATABRICKS_HTTP_PATH`, then `DATABRICKS_WAREHOUSE_ID`, then the profile's `warehouse_id`
+* `healthcheck()` reports `auth_mode` and `DATABRICKS_CONFIG_PROFILE` / `DATABRICKS_WAREHOUSE_ID` presence
+* Fix stdio hangs on Windows by giving child processes a `DEVNULL` stdin
+* Import `databricks.sql.client` at startup to avoid first-call timeouts
+* New dependency: `databricks-sdk`
+* Tests for token vs SDK connection paths
 
 ### 0.1.1
 
@@ -340,7 +354,6 @@ Included in this release:
 * Python package artifacts (`pyproject.toml`, wheel, source distribution)
 * Structured logging
 * Containerization (Docker)
-* OAuth token refresh helper
 
 ## License / usage
 
